@@ -4,5 +4,7 @@ export {
   createSalt,
   deriveVaultKey,
   validateKdfParameters,
-  PBKDF2_ITERATIONS
+  PBKDF2_ITERATIONS,
+  ARGON2ID_BACKEND_ID,
+  ARGON2ID_PARAMETERS
 } from "./backend/kdf-backend.js";
