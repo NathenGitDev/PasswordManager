@@ -1,14 +1,20 @@
-// Versioned password-based key-derivation backend.
-// PBKDF2-HMAC-SHA-256 is retained for compatibility and because it is available
-// in Web Crypto. It is deliberately isolated so a reviewed Argon2id provider
-// can be introduced without changing vault or encryption code.
-export const PBKDF2_BACKEND_ID = "PBKDF2-HMAC-SHA-256";
+// Versioned password-to-key derivation backends.
+// PBKDF2 remains available solely for decrypting/migrating legacy v1-v3 vaults.
+// New vaults use Argon2id (RFC 9106, second recommended profile).
+import { createArgon2idProvider } from "./argon2id-backend.js";
+
+export const PBKDF2_BACKEND_ID = "PBKDF2";
+export const ARGON2ID_BACKEND_ID = "Argon2id";
 export const PBKDF2_ITERATIONS = 600_000;
-export const MIN_PBKDF2_ITERATIONS = 600_000;
-export const MAX_PBKDF2_ITERATIONS = 1_200_000;
+export const ARGON2ID_PARAMETERS = Object.freeze({
+  version: 19, // Argon2 v1.3
+  memoryKiB: 65_536,
+  iterations: 3,
+  parallelism: 4,
+  hashLength: 32
+});
 const SALT_BYTES = 16;
 const MAX_MASTER_PASSWORD_CODEPOINTS = 1_024;
-
 const providers = new Map();
 
 export function registerKdfBackend(provider) {
@@ -27,10 +33,8 @@ registerKdfBackend({
     if (!(salt instanceof Uint8Array) || salt.byteLength !== SALT_BYTES) {
       throw new Error("Vault salt is invalid.");
     }
-    if (!Number.isSafeInteger(iterations) ||
-        iterations < MIN_PBKDF2_ITERATIONS ||
-        iterations > MAX_PBKDF2_ITERATIONS) {
-      throw new Error("Vault key-derivation settings are unsupported.");
+    if (!Number.isSafeInteger(iterations) || iterations < 600_000 || iterations > 1_200_000) {
+      throw new Error("Vault PBKDF2 work factor is unsupported.");
     }
   },
   async deriveKey(masterPassword, salt, iterations) {
@@ -45,31 +49,39 @@ registerKdfBackend({
         ["encrypt", "decrypt"]
       );
     } finally {
-      // Best-effort clearing of the byte buffer. JavaScript strings and engine
-      // internal copies cannot be reliably zeroized.
       encodedPassword.fill(0);
     }
   }
 });
 
+registerKdfBackend(createArgon2idProvider(ARGON2ID_PARAMETERS));
+
 export function createSalt() {
   return crypto.getRandomValues(new Uint8Array(SALT_BYTES));
 }
 
-export function validateKdfParameters(salt, iterations, backendId = PBKDF2_BACKEND_ID) {
+function getProvider(backendId) {
   const provider = providers.get(backendId);
   if (!provider) throw new Error("Vault key-derivation backend is unsupported.");
-  provider.validate(salt, iterations);
+  return provider;
 }
 
-export async function deriveVaultKey(masterPassword, salt, iterations = PBKDF2_ITERATIONS, backendId = PBKDF2_BACKEND_ID) {
+export function validateKdfParameters(salt, parameters = PBKDF2_ITERATIONS, backendId = PBKDF2_BACKEND_ID) {
+  getProvider(backendId).validate(salt, parameters);
+}
+
+export async function deriveVaultKey(
+  masterPassword,
+  salt,
+  parameters = PBKDF2_ITERATIONS,
+  backendId = PBKDF2_BACKEND_ID
+) {
   if (typeof masterPassword !== "string" ||
       [...masterPassword].length < 12 ||
       [...masterPassword].length > MAX_MASTER_PASSWORD_CODEPOINTS) {
     throw new Error("Use a master password between 12 and 1,024 characters.");
   }
-  const provider = providers.get(backendId);
-  if (!provider) throw new Error("Vault key-derivation backend is unsupported.");
-  provider.validate(salt, iterations);
-  return provider.deriveKey(masterPassword, salt, iterations);
+  const provider = getProvider(backendId);
+  provider.validate(salt, parameters);
+  return provider.deriveKey(masterPassword, salt, parameters);
 }
