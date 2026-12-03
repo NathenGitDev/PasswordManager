@@ -1,6 +1,6 @@
 # NorthVault / PasswordManager
 
-A local-first password vault built with browser-native HTML, CSS, JavaScript modules, Web Crypto, and IndexedDB. The application makes no application network requests and has no runtime package dependencies.
+A local-first password vault built with browser-native HTML, CSS, JavaScript modules, Web Crypto, IndexedDB, and one pinned WebAssembly KDF dependency. The application makes no application network requests.
 
 ## Release status
 
@@ -10,30 +10,35 @@ The code has received a security-hardening pass and automated regression tests, 
 
 ## Architecture
 
-- Web Crypto API: PBKDF2-HMAC-SHA-256 derives a key-encryption key; AES-256-GCM provides authenticated encryption.
+- Web Crypto API: AES-256-GCM provides authenticated encryption and non-extractable key handling.
+- Argon2id v1.3 (via the pinned `hash-wasm` WebAssembly package) derives the v4 key-encryption key. PBKDF2-HMAC-SHA-256 remains available only to unlock and migrate legacy v1-v3 vaults.
 - Envelope encryption: a random 256-bit data-encryption key encrypts vault contents, while the master-password-derived key encrypts (wraps) that data key. The data key is imported as non-extractable for normal vault operations.
 - IndexedDB: stores one encrypted vault record; plaintext credentials are not persisted.
 - ES modules: application code is separated by crypto, storage, vault, and UI responsibilities.
 - No analytics, advertising, remote fonts, external scripts, sync, or application network calls.
-- No third-party runtime dependencies.
+- One runtime dependency: `hash-wasm` pinned to `4.13.0`, with zero transitive runtime dependencies. The Argon2id WebAssembly module is bundled by the package; it is not downloaded from a CDN at runtime.
 
 ## Cryptographic backend layout
 
-Cryptography is isolated behind separate implementation modules:
+Cryptographic operations are separated by responsibility:
 
-- `src/crypto/backend/kdf-backend.js` owns password-to-key derivation. It currently registers PBKDF2-HMAC-SHA-256, validates salt/work-factor bounds, and exposes a constrained provider-registration seam for a future reviewed KDF.
-- `src/crypto/backend/aes-gcm-backend.js` owns authenticated encryption and decryption using AES-256-GCM, including nonce/tag validation, authenticated metadata, payload bounds, and best-effort clearing of plaintext byte buffers.
-- `src/crypto/key-derivation.js` and `src/crypto/aes-gcm.js` remain stable facade modules so the vault layer does not depend on backend implementation details.
+- `src/crypto/backend/kdf-backend.js` selects the versioned KDF provider.
+- `src/crypto/backend/argon2id-backend.js` adapts the pinned `hash-wasm` Argon2id WebAssembly implementation to the app's non-extractable AES key interface.
+- `src/crypto/key-management.js` wraps a random data-encryption key using AES-GCM.
+- `src/crypto/aes-gcm.js` encrypts vault contents and authenticates all versioned KDF metadata.
 
-**Argon2id is not installed or active yet.** Adding it safely requires selecting and pinning a maintained, independently reviewed browser-compatible implementation, deciding its memory/time/parallelism parameters for supported devices, and introducing a new authenticated vault format that records the KDF identifier and parameters. Until those steps and migration tests are complete, existing vaults continue to use PBKDF2-HMAC-SHA-256. Do not describe the current build as Argon2-protected.
+New vaults use format v4 with Argon2id v1.3: 64 MiB memory, 3 passes, 4 lanes, a 16-byte random salt, and a 32-byte derived key. This matches RFC 9106's second recommended Argon2id profile for memory-constrained environments. The parameters are deliberately fixed and validated before running Argon2, preventing a modified vault record from requesting arbitrary memory or CPU work. Device benchmarking is still required before release.
+
+Legacy v1-v3 vaults continue to use their original PBKDF2 parameters for unlock. After successful authentication and vault-schema validation, they are migrated to v4 using a fresh salt and fresh random data-encryption key. The previous format is never relabeled as Argon2id.
 
 ## Security controls
 
 - Random 128-bit per-vault salt.
-- PBKDF2-HMAC-SHA-256 with 600,000 iterations and a non-extractable 256-bit AES-GCM key.
+- Argon2id v1.3 using 64 MiB, 3 passes, 4 lanes, and 256-bit output for new vaults.
+- PBKDF2-HMAC-SHA-256 with the original 600,000 iterations retained only for legacy vault unlock/migration.
 - Fresh random 96-bit nonce and 128-bit authentication tag for every encryption.
-- Vault format v3 authenticates format/KDF metadata when encrypting the vault and separately when wrapping the data key.
-- v1/v2 vaults are decrypted using their original scheme and migrated to v3 after successful authentication.
+- Vault format v4 authenticates all Argon2id parameters and salt both when encrypting the vault and when wrapping the data key.
+- v1/v2/v3 vaults are decrypted using their original scheme and migrated to v4 only after successful authentication.
 - Strict bounds on KDF parameters, password input, ciphertext size, and decrypted entry fields.
 - Legacy v1 vaults are migrated only after successful decryption.
 - IndexedDB first-run creation is uniqueness-constrained.
@@ -50,7 +55,7 @@ Use a current browser and serve the project from localhost or HTTPS. Web Crypto 
 npm test
 ```
 
-The test suite uses Node's built-in test runner and Web Crypto implementation. GitHub Actions runs it on pushes and pull requests.
+The test suite uses Node's built-in test runner, Web Crypto, and the pinned Argon2id dependency. GitHub Actions installs from the lockfile and runs it on pushes and pull requests.
 
 ## Deployment headers
 
@@ -63,13 +68,13 @@ The HTML meta CSP is only a fallback. In particular, `frame-ancestors` and HSTS 
 ## Known limitations and release blockers
 
 - **Independent security audit is required.** Review the cryptographic design, session lifecycle, storage model, UI, dependency and deployment chain.
-- **Envelope encryption is a new v3 format and needs adversarial review.** Review data-key wrapping, metadata binding, nonce handling, migration rollback, and key rotation before release.
+- **Argon2id v4 and envelope encryption need independent adversarial review.** Review the WASM implementation and supply chain, data-key wrapping, metadata binding, nonce handling, migration rollback, and key rotation before release.
 - **Browser testing is incomplete.** Test current stable Chrome, Edge, Firefox, and Safari, including IndexedDB failures, private browsing restrictions, quota exhaustion, multiple tabs, page suspension, and crash/restart behavior.
 - **No secure backup/export/import yet.** Browser storage can be cleared or evicted. Do not rely on this app as the only copy of credentials.
 - **No recovery mechanism.** Losing the master password means losing access to the vault.
 - **No sync or breach monitoring.** The application is intentionally offline/local-only.
 - **Clipboard contents are not automatically cleared.** Clearing it could overwrite newer content copied by the user; treat copied passwords as exposed to other applications that can read the clipboard.
-- **PBKDF2-HMAC-SHA-256 is still the password KDF.** This is not plain SHA-256: PBKDF2 applies a random per-vault salt and 600,000 iterations. It is a defensible Web Crypto baseline, but unlike Argon2id it is not memory-hard. Before production, evaluate a reviewed Argon2id implementation (likely WebAssembly) and its supply-chain, maintenance, licensing, and browser compatibility risks. Do not silently swap algorithms; add a versioned KDF identifier and migration tests.
+- **Argon2id has not been independently audited as integrated here.** The library is pinned and has no runtime dependencies, but that is not equivalent to a security audit. Benchmark supported browsers/devices and review the complete dependency provenance before production.
 - **Local device compromise is out of scope.** Malware, a compromised browser profile, malicious extensions, browser developer tools, or another process running as the same user may access secrets while the vault is unlocked.
 - **No guarantee of secure deletion.** IndexedDB/browser storage and JavaScript memory do not provide a reliable secure-erasure primitive.
 
