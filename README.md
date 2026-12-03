@@ -16,6 +16,16 @@ The code has received a security-hardening pass and automated regression tests, 
 - No analytics, advertising, remote fonts, external scripts, sync, or application network calls.
 - No third-party runtime dependencies.
 
+## Cryptographic backend layout
+
+Cryptography is isolated behind separate implementation modules:
+
+- `src/crypto/backend/kdf-backend.js` owns password-to-key derivation. It currently registers PBKDF2-HMAC-SHA-256, validates salt/work-factor bounds, and exposes a constrained provider-registration seam for a future reviewed KDF.
+- `src/crypto/backend/aes-gcm-backend.js` owns authenticated encryption and decryption using AES-256-GCM, including nonce/tag validation, authenticated metadata, payload bounds, and best-effort clearing of plaintext byte buffers.
+- `src/crypto/key-derivation.js` and `src/crypto/aes-gcm.js` remain stable facade modules so the vault layer does not depend on backend implementation details.
+
+**Argon2id is not installed or active yet.** Adding it safely requires selecting and pinning a maintained, independently reviewed browser-compatible implementation, deciding its memory/time/parallelism parameters for supported devices, and introducing a new authenticated vault format that records the KDF identifier and parameters. Until those steps and migration tests are complete, existing vaults continue to use PBKDF2-HMAC-SHA-256. Do not describe the current build as Argon2-protected.
+
 ## Security controls
 
 - Random 128-bit per-vault salt.
