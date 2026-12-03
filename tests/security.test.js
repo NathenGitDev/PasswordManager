@@ -4,7 +4,7 @@ import { webcrypto } from "node:crypto";
 
 globalThis.crypto = webcrypto;
 
-import { createSalt, deriveVaultKey, PBKDF2_ITERATIONS } from "../src/crypto/key-derivation.js";
+import { createSalt, deriveVaultKey, PBKDF2_ITERATIONS, validateKdfParameters } from "../src/crypto/key-derivation.js";
 import { decryptVault, encryptVault } from "../src/crypto/aes-gcm.js";
 import { generatePassword } from "../src/vault/password-generator.js";
 
@@ -36,14 +36,22 @@ test("each encryption uses a fresh 96-bit nonce", async () => {
 
 test("changing authenticated KDF metadata makes decryption fail", async () => {
   const encrypted = await encryptVault(key, { entries: [] }, metadata);
-  const changed = { ...metadata, iterations: metadata.iterations + 1 };
-  await assert.rejects(() => decryptVault(key, encrypted, changed));
+  const changedIterations = { ...metadata, iterations: metadata.iterations + 1 };
+  const changedSalt = { ...metadata, salt: Array.from(createSalt()) };
+  await assert.rejects(() => decryptVault(key, encrypted, changedIterations));
+  await assert.rejects(() => decryptVault(key, encrypted, changedSalt));
 });
 
 test("tampering with ciphertext makes decryption fail", async () => {
   const encrypted = await encryptVault(key, { entries: [] }, metadata);
   encrypted.ciphertext[0] ^= 1;
   await assert.rejects(() => decryptVault(key, encrypted, metadata));
+});
+
+test("malformed nonce and ciphertext arrays are rejected before decryption", async () => {
+  await assert.rejects(() => decryptVault(key, { version: 2, iv: [256, ...Array(11).fill(0)], ciphertext: Array(16).fill(0) }, metadata));
+  await assert.rejects(() => decryptVault(key, { version: 2, iv: Array(12).fill(0), ciphertext: [1, -1, ...Array(14).fill(0)] }, metadata));
+  await assert.rejects(() => decryptVault(key, { version: 2, iv: Array(11).fill(0), ciphertext: Array(16).fill(0) }, metadata));
 });
 
 test("legacy v1 ciphertext remains decryptable for safe migration", async () => {
@@ -67,8 +75,24 @@ test("legacy v1 ciphertext remains decryptable for safe migration", async () => 
   assert.deepEqual(await decryptVault(key, legacy), { entries: [] });
 });
 
+test("KDF rejects unsupported work factors and invalid salts", () => {
+  assert.throws(() => validateKdfParameters(new Uint8Array(16), 599_999));
+  assert.throws(() => validateKdfParameters(new Uint8Array(15), PBKDF2_ITERATIONS));
+  assert.throws(() => validateKdfParameters(new Uint8Array(16), 1_200_001));
+});
+
+test("master password length is bounded", async () => {
+  await assert.rejects(() => deriveVaultKey("short", salt));
+  await assert.rejects(() => deriveVaultKey("x".repeat(1025), salt));
+});
+
 test("password generator enforces bounds and returns requested length", () => {
-  assert.equal(generatePassword(32).length, 32);
+  const generated = generatePassword(64);
+  assert.equal(generated.length, 64);
+  assert.match(generated, /[a-z]/);
+  assert.match(generated, /[A-Z]/);
+  assert.match(generated, /[2-9]/);
+  assert.match(generated, /[!@#$%^&*()\-_=+]/);
   assert.throws(() => generatePassword(11), RangeError);
   assert.throws(() => generatePassword(129), RangeError);
 });
