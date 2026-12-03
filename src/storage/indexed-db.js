@@ -35,9 +35,9 @@ export async function createVaultRecord(record) {
   try {
     await new Promise((resolve, reject) => {
       const transaction = database.transaction(STORE_NAME, "readwrite");
-      const request = transaction.objectStore(STORE_NAME).add({ ...record, id: "primary" });
-      request.onsuccess = resolve;
-      request.onerror = () => reject(request.error ?? new Error("A vault already exists or could not be created."));
+      transaction.objectStore(STORE_NAME).add({ ...record, id: "primary" });
+      transaction.oncomplete = resolve;
+      transaction.onerror = () => reject(transaction.error ?? new Error("A vault already exists or could not be created."));
       transaction.onabort = () => reject(transaction.error ?? new Error("Vault creation was aborted."));
     });
   } finally {
