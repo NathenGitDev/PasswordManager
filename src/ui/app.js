@@ -195,20 +195,18 @@ function renderVault(root) {
 
   const status = el("p", { className: "message", role: "status" });
   const empty = el("div", { className: "empty-state" });
-  empty.append(
-    el("div", { className: "empty-icon" }, "✦"),
-    el("h2", {}, "Your vault is ready"),
-    el("p", { className: "muted" }, "Add your first login to get started.")
-  );
+  const emptyHeading = el("h2", {}, "Your vault is ready");
+  const emptyDescription = el("p", { className: "muted" }, "Add your first login to get started.");
+  empty.append(el("div", { className: "empty-icon" }, "✦"), emptyHeading, emptyDescription);
   const list = el("div", { className: "entry-list" });
 
   const form = el("form", { className: "entry-form panel", hidden: "" });
-  const site = el("input", { name: "site", required: "", maxlength: "2048", placeholder: "Website or app" });
+  const site = el("input", { id: "entry-site", name: "site", required: "", maxlength: "2048", placeholder: "Website or app" });
   const username = el("input", {
-    name: "username", required: "", maxlength: "1024", placeholder: "Username or email", autocomplete: "username"
+    id: "entry-username", name: "username", required: "", maxlength: "1024", placeholder: "Username or email", autocomplete: "username"
   });
   const password = el("input", {
-    name: "password", required: "", maxlength: "4096", placeholder: "Password", autocomplete: "new-password"
+    id: "entry-password", name: "password", required: "", maxlength: "4096", placeholder: "Password", autocomplete: "new-password"
   });
   const generate = el("button", { className: "button quiet", type: "button" }, "Generate password");
   generate.addEventListener("click", () => { password.value = generatePassword(); });
@@ -218,9 +216,9 @@ function renderVault(root) {
 
   form.append(
     el("h2", {}, "New login"),
-    el("label", {}, "Website or app"), site,
-    el("label", {}, "Username or email"), username,
-    el("label", {}, "Password"), password,
+    el("label", { for: "entry-site" }, "Website or app"), site,
+    el("label", { for: "entry-username" }, "Username or email"), username,
+    el("label", { for: "entry-password" }, "Password"), password,
     generate, save, cancel
   );
 
@@ -262,6 +260,13 @@ function renderVault(root) {
       item.username.toLowerCase().includes(query)
     );
     empty.hidden = entries.length > 0;
+    if (activeSession.vault.entries.length > 0 && entries.length === 0) {
+      emptyHeading.textContent = "No matching logins";
+      emptyDescription.textContent = "Try a different search term.";
+    } else {
+      emptyHeading.textContent = "Your vault is ready";
+      emptyDescription.textContent = "Add your first login to get started.";
+    }
 
     for (const entry of entries) {
       const card = el("article", { className: "entry-card" });
