@@ -1,5 +1,5 @@
 import { createSalt, deriveVaultKey, PBKDF2_ITERATIONS } from "../crypto/key-derivation.js";
-import { createDataEncryptionKey, wrapDataEncryptionKey, unwrapDataEncryptionKey } from "../crypto/key-management.js";
+import { createDataEncryptionKey, importDataEncryptionKey, wrapDataEncryptionKey, unwrapDataEncryptionKey } from "../crypto/key-management.js";
 import { decryptVault, encryptVault } from "../crypto/aes-gcm.js";
 import { createVaultRecord, readVaultRecord, writeVaultRecord } from "../storage/indexed-db.js";
 
@@ -63,19 +63,25 @@ async function makeV3Record(masterPassword, vault, revision = 0) {
   const salt = createSalt();
   const metadata = currentMetadata(salt);
   const wrappingKey = await deriveVaultKey(masterPassword, salt, metadata.iterations);
-  const dataKey = await createDataEncryptionKey();
-  const [encrypted, wrappedKey] = await Promise.all([
-    encryptVault(dataKey, vault, metadata),
-    wrapDataEncryptionKey(wrappingKey, dataKey, metadata)
-  ]);
-  return { ...metadata, encrypted, wrappedKey, revision };
+  const rawDataKey = createDataEncryptionKey();
+  try {
+    const dataKey = await importDataEncryptionKey(rawDataKey);
+    const [encrypted, wrappedKey] = await Promise.all([
+      encryptVault(dataKey, vault, metadata),
+      wrapDataEncryptionKey(wrappingKey, rawDataKey, metadata)
+    ]);
+    return {
+      record: { ...metadata, encrypted, wrappedKey, revision },
+      key: dataKey
+    };
+  } finally {
+    rawDataKey.fill(0);
+  }
 }
 
 export async function createVault(masterPassword) {
-  const record = await makeV3Record(masterPassword, EMPTY_VAULT);
+  const { record, key } = await makeV3Record(masterPassword, EMPTY_VAULT);
   await createVaultRecord(record);
-  const wrappingKey = await deriveVaultKey(masterPassword, new Uint8Array(record.salt), record.iterations);
-  const key = await unwrapDataEncryptionKey(wrappingKey, record.wrappedKey, record);
   return { key, vault: { entries: [] }, revision: 0 };
 }
 
@@ -97,10 +103,12 @@ export async function unlockVault(masterPassword) {
     vault = await decryptVault(wrappingKey, record.encrypted, record);
     validateVault(vault);
     const migrated = await makeV3Record(masterPassword, vault, record.revision ?? 0);
-    await writeVaultRecord(migrated, record.revision ?? 0);
-    const migratedWrappingKey = await deriveVaultKey(masterPassword, new Uint8Array(migrated.salt), migrated.iterations);
-    key = await unwrapDataEncryptionKey(migratedWrappingKey, migrated.wrappedKey, migrated);
-    return { key, vault, revision: (record.revision ?? 0) + 1 };
+    await writeVaultRecord(migrated.record, record.revision ?? 0);
+    return {
+      key: migrated.key,
+      vault,
+      revision: (record.revision ?? 0) + 1
+    };
   }
 
   validateVault(vault);
