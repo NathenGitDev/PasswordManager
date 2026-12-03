@@ -3,6 +3,12 @@ import assert from "node:assert/strict";
 import { createSalt, deriveVaultKey, PBKDF2_ITERATIONS, validateKdfParameters } from "../src/crypto/key-derivation.js";
 import { decryptVault, encryptVault } from "../src/crypto/aes-gcm.js";
 import { generatePassword } from "../src/vault/password-generator.js";
+import {
+  createDataEncryptionKey,
+  importDataEncryptionKey,
+  wrapDataEncryptionKey,
+  unwrapDataEncryptionKey
+} from "../src/crypto/key-management.js";
 
 const masterPassword = "correct horse battery staple";
 const salt = createSalt();
@@ -91,4 +97,34 @@ test("password generator enforces bounds and returns requested length", () => {
   assert.match(generated, /[!@#$%^&*()\-_=+]/);
   assert.throws(() => generatePassword(11), RangeError);
   assert.throws(() => generatePassword(129), RangeError);
+});
+
+
+test("v3 envelope encryption wraps a random data key and decrypts vault data", async () => {
+  const v3Metadata = { ...metadata, formatVersion: 3 };
+  const wrappingKey = await deriveVaultKey(masterPassword, salt);
+  const rawDataKey = createDataEncryptionKey();
+  const dataKey = await importDataEncryptionKey(rawDataKey);
+  const wrapped = await wrapDataEncryptionKey(wrappingKey, rawDataKey, v3Metadata);
+  const encrypted = await encryptVault(dataKey, { entries: [{ id: "a", password: "secret" }] }, v3Metadata);
+  rawDataKey.fill(0);
+
+  const unwrappedKey = await unwrapDataEncryptionKey(wrappingKey, wrapped, v3Metadata);
+  assert.equal(encrypted.version, 3);
+  assert.deepEqual(
+    await decryptVault(unwrappedKey, encrypted, v3Metadata),
+    { entries: [{ id: "a", password: "secret" }] }
+  );
+});
+
+test("v3 wrapped data key authenticates metadata and rejects tampering", async () => {
+  const v3Metadata = { ...metadata, formatVersion: 3 };
+  const wrappingKey = await deriveVaultKey(masterPassword, salt);
+  const rawDataKey = createDataEncryptionKey();
+  const wrapped = await wrapDataEncryptionKey(wrappingKey, rawDataKey, v3Metadata);
+  const changedMetadata = { ...v3Metadata, iterations: v3Metadata.iterations + 1 };
+  await assert.rejects(() => unwrapDataEncryptionKey(wrappingKey, wrapped, changedMetadata));
+  wrapped.ciphertext[0] ^= 1;
+  await assert.rejects(() => unwrapDataEncryptionKey(wrappingKey, wrapped, v3Metadata));
+  rawDataKey.fill(0);
 });
