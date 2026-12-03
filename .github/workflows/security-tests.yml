@@ -18,10 +18,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Check out the tested branch or pull request ref
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
+      - name: Initialize SHA-256 Git checkout
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH_HEADER="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH_HEADER" fetch --no-tags --depth=1 origin "$GITHUB_REF"
+          git checkout --detach FETCH_HEAD
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
