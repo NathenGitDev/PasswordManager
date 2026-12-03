@@ -1,21 +1,46 @@
-const WRAP_LABEL = "PasswordManager:DEK:v3:";
 const encoder = new TextEncoder();
 
 function wrappingAad(metadata) {
-  if (!metadata || metadata.formatVersion !== 3 ||
-      metadata.kdf !== "PBKDF2" || metadata.hash !== "SHA-256" ||
-      !Number.isSafeInteger(metadata.iterations) ||
+  if (!metadata || ![3, 4].includes(metadata.formatVersion) ||
       !Array.isArray(metadata.salt) || metadata.salt.length !== 16 ||
       metadata.salt.some(value => !Number.isInteger(value) || value < 0 || value > 255)) {
     throw new Error("Key-wrapping metadata is invalid.");
   }
-  return encoder.encode(WRAP_LABEL + JSON.stringify({
-    formatVersion: metadata.formatVersion,
-    kdf: metadata.kdf,
-    hash: metadata.hash,
-    iterations: metadata.iterations,
-    salt: metadata.salt
-  }));
+
+  let label;
+  let authenticatedMetadata;
+  if (metadata.formatVersion === 3) {
+    if (metadata.kdf !== "PBKDF2" || metadata.hash !== "SHA-256" ||
+        !Number.isSafeInteger(metadata.iterations)) {
+      throw new Error("Legacy key-wrapping metadata is invalid.");
+    }
+    label = "PasswordManager:DEK:v3:";
+    authenticatedMetadata = {
+      formatVersion: 3,
+      kdf: metadata.kdf,
+      hash: metadata.hash,
+      iterations: metadata.iterations,
+      salt: metadata.salt
+    };
+  } else {
+    if (metadata.kdf !== "Argon2id" || metadata.kdfVersion !== 19 ||
+        metadata.memoryKiB !== 65_536 || metadata.iterations !== 3 ||
+        metadata.parallelism !== 4 || metadata.hashLength !== 32) {
+      throw new Error("Argon2id key-wrapping metadata is invalid.");
+    }
+    label = "PasswordManager:DEK:v4:";
+    authenticatedMetadata = {
+      formatVersion: 4,
+      kdf: "Argon2id",
+      kdfVersion: metadata.kdfVersion,
+      memoryKiB: metadata.memoryKiB,
+      iterations: metadata.iterations,
+      parallelism: metadata.parallelism,
+      hashLength: metadata.hashLength,
+      salt: metadata.salt
+    };
+  }
+  return encoder.encode(label + JSON.stringify(authenticatedMetadata));
 }
 
 export function createDataEncryptionKey() {
