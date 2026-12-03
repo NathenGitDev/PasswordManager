@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createSalt, deriveVaultKey, PBKDF2_ITERATIONS, validateKdfParameters } from "../src/crypto/key-derivation.js";
+import {
+  ARGON2ID_BACKEND_ID,
+  ARGON2ID_PARAMETERS
+} from "../src/crypto/key-derivation.js";
+
 import { decryptVault, encryptVault } from "../src/crypto/aes-gcm.js";
 import { generatePassword } from "../src/vault/password-generator.js";
 import {
@@ -127,4 +132,58 @@ test("v3 wrapped data key authenticates metadata and rejects tampering", async (
   wrapped.ciphertext[0] ^= 1;
   await assert.rejects(() => unwrapDataEncryptionKey(wrappingKey, wrapped, v3Metadata));
   rawDataKey.fill(0);
+});
+
+
+test("Argon2id derives a non-extractable AES-256 key using the pinned profile", async () => {
+  const argonSalt = createSalt();
+  const argonKey = await deriveVaultKey(
+    masterPassword,
+    argonSalt,
+    ARGON2ID_PARAMETERS,
+    ARGON2ID_BACKEND_ID
+  );
+  assert.equal(argonKey.algorithm.name, "AES-GCM");
+  assert.equal(argonKey.algorithm.length, 256);
+  assert.equal(argonKey.extractable, false);
+});
+
+test("v4 Argon2id envelope binds all KDF parameters and wraps the data key", async () => {
+  const argonSalt = createSalt();
+  const metadataV4 = {
+    formatVersion: 4,
+    kdf: ARGON2ID_BACKEND_ID,
+    kdfVersion: ARGON2ID_PARAMETERS.version,
+    memoryKiB: ARGON2ID_PARAMETERS.memoryKiB,
+    iterations: ARGON2ID_PARAMETERS.iterations,
+    parallelism: ARGON2ID_PARAMETERS.parallelism,
+    hashLength: ARGON2ID_PARAMETERS.hashLength,
+    salt: Array.from(argonSalt)
+  };
+  const wrappingKey = await deriveVaultKey(
+    masterPassword,
+    argonSalt,
+    ARGON2ID_PARAMETERS,
+    ARGON2ID_BACKEND_ID
+  );
+  const rawDataKey = createDataEncryptionKey();
+  const dataKey = await importDataEncryptionKey(rawDataKey);
+  const wrappedKey = await wrapDataEncryptionKey(wrappingKey, rawDataKey, metadataV4);
+  const expected = { entries: [{ id: "argon-test", password: "secret" }] };
+  const encrypted = await encryptVault(dataKey, expected, metadataV4);
+  rawDataKey.fill(0);
+
+  const unwrappedKey = await unwrapDataEncryptionKey(wrappingKey, wrappedKey, metadataV4);
+  assert.equal(encrypted.version, 4);
+  assert.deepEqual(await decryptVault(unwrappedKey, encrypted, metadataV4), expected);
+
+  const tamperedMetadata = { ...metadataV4, memoryKiB: metadataV4.memoryKiB * 2 };
+  await assert.rejects(() => decryptVault(unwrappedKey, encrypted, tamperedMetadata));
+  await assert.rejects(() => unwrapDataEncryptionKey(wrappingKey, wrappedKey, tamperedMetadata));
+});
+
+test("Argon2id rejects altered or unsupported resource parameters before allocation", async () => {
+  const argonSalt = createSalt();
+  const unsupported = { ...ARGON2ID_PARAMETERS, memoryKiB: 1_048_576 };
+  assert.throws(() => validateKdfParameters(argonSalt, unsupported, ARGON2ID_BACKEND_ID));
 });
