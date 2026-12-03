@@ -123,6 +123,26 @@ export async function createVault(masterPassword) {
   return { key, vault: { entries: [] }, revision: 0 };
 }
 
+async function unlockV4Record(masterPassword, record) {
+  const salt = new Uint8Array(record.salt);
+  const wrappingKey = await deriveVaultKey(
+    masterPassword,
+    salt,
+    {
+      version: record.kdfVersion,
+      memoryKiB: record.memoryKiB,
+      iterations: record.iterations,
+      parallelism: record.parallelism,
+      hashLength: record.hashLength
+    },
+    ARGON2ID_BACKEND_ID
+  );
+  const key = await unwrapDataEncryptionKey(wrappingKey, record.wrappedKey, record);
+  const vault = await decryptVault(key, record.encrypted, record);
+  validateVault(vault);
+  return { key, vault, revision: record.revision ?? 0 };
+}
+
 export async function unlockVault(masterPassword) {
   const record = await readVaultRecord();
   if (!record) throw new Error("No vault exists yet. Create one first.");
@@ -133,22 +153,7 @@ export async function unlockVault(masterPassword) {
   let key;
 
   if (record.formatVersion === 4) {
-    const wrappingKey = await deriveVaultKey(
-      masterPassword,
-      salt,
-      {
-        version: record.kdfVersion,
-        memoryKiB: record.memoryKiB,
-        iterations: record.iterations,
-        parallelism: record.parallelism,
-        hashLength: record.hashLength
-      },
-      ARGON2ID_BACKEND_ID
-    );
-    key = await unwrapDataEncryptionKey(wrappingKey, record.wrappedKey, record);
-    vault = await decryptVault(key, record.encrypted, record);
-    validateVault(vault);
-    return { key, vault, revision: record.revision ?? 0 };
+    return unlockV4Record(masterPassword, record);
   }
 
   // v1-v3 vaults retain their original PBKDF2 parameters for decryption.
@@ -164,12 +169,23 @@ export async function unlockVault(masterPassword) {
   // Migrate only after authenticated decryption and schema validation. The
   // revision check prevents a stale tab from replacing a newer vault.
   const migrated = await makeV4Record(masterPassword, vault, record.revision ?? 0);
-  await writeVaultRecord(migrated.record, record.revision ?? 0);
-  return {
-    key: migrated.key,
-    vault,
-    revision: (record.revision ?? 0) + 1
-  };
+  try {
+    await writeVaultRecord(migrated.record, record.revision ?? 0);
+    return {
+      key: migrated.key,
+      vault,
+      revision: (record.revision ?? 0) + 1
+    };
+  } catch (migrationError) {
+    // Another tab may have completed the same migration first. Re-read and
+    // unlock the winning record instead of failing an otherwise valid login.
+    const latestRecord = await readVaultRecord();
+    if (latestRecord?.formatVersion === 4) {
+      validateRecord(latestRecord);
+      return unlockV4Record(masterPassword, latestRecord);
+    }
+    throw migrationError;
+  }
 }
 
 export async function saveVault(key, vault, expectedRevision) {
