@@ -1,9 +1,15 @@
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+const decoder = new TextDecoder("utf-8", { fatal: true });
 const LEGACY_AAD = encoder.encode("PasswordManager:v1");
+const MAX_CIPHERTEXT_BYTES = 64 * 1024 * 1024;
 
 function metadataAad(metadata) {
-  // Fixed field order creates a stable authenticated representation.
+  if (!metadata || metadata.formatVersion !== 2 ||
+      metadata.kdf !== "PBKDF2" || metadata.hash !== "SHA-256" ||
+      !Number.isSafeInteger(metadata.iterations) ||
+      !Array.isArray(metadata.salt) || metadata.salt.length !== 16) {
+    throw new Error("Vault authentication metadata is invalid.");
+  }
   const authenticatedMetadata = {
     formatVersion: metadata.formatVersion,
     kdf: metadata.kdf,
@@ -14,15 +20,26 @@ function metadataAad(metadata) {
   return encoder.encode("PasswordManager:v2:" + JSON.stringify(authenticatedMetadata));
 }
 
+function bytesFromArray(values, expectedLength, label, maxLength = MAX_CIPHERTEXT_BYTES) {
+  if (!Array.isArray(values) ||
+      (expectedLength !== null && values.length !== expectedLength) ||
+      values.length > maxLength ||
+      values.some(value => !Number.isInteger(value) || value < 0 || value > 255)) {
+    throw new Error(`Vault ${label} is invalid.`);
+  }
+  return new Uint8Array(values);
+}
+
 export async function encryptVault(key, value, metadata) {
-  if (!metadata || metadata.formatVersion !== 2) {
-    throw new Error("Current vault metadata is required for encryption.");
+  const additionalData = metadataAad(metadata);
+  const plaintext = encoder.encode(JSON.stringify(value));
+  if (plaintext.byteLength > MAX_CIPHERTEXT_BYTES - 16) {
+    throw new Error("Vault is too large to encrypt.");
   }
 
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const plaintext = encoder.encode(JSON.stringify(value));
   const ciphertext = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv, additionalData: metadataAad(metadata), tagLength: 128 },
+    { name: "AES-GCM", iv, additionalData, tagLength: 128 },
     key,
     plaintext
   );
@@ -35,30 +52,21 @@ export async function encryptVault(key, value, metadata) {
 }
 
 export async function decryptVault(key, encrypted, metadata) {
-  if (
-    !encrypted ||
-    ![1, 2].includes(encrypted.version) ||
-    !Array.isArray(encrypted.iv) ||
-    encrypted.iv.length !== 12 ||
-    !Array.isArray(encrypted.ciphertext) ||
-    encrypted.ciphertext.length < 16
-  ) {
+  if (!encrypted || ![1, 2].includes(encrypted.version)) {
     throw new Error("Unsupported or damaged vault format.");
   }
+  const iv = bytesFromArray(encrypted.iv, 12, "nonce", 12);
+  const ciphertext = bytesFromArray(encrypted.ciphertext, null, "ciphertext");
+  if (ciphertext.length < 16) throw new Error("Vault ciphertext is truncated.");
 
   const additionalData = encrypted.version === 1
     ? LEGACY_AAD
     : metadataAad(metadata);
 
   const plaintext = await crypto.subtle.decrypt(
-    {
-      name: "AES-GCM",
-      iv: new Uint8Array(encrypted.iv),
-      additionalData,
-      tagLength: 128
-    },
+    { name: "AES-GCM", iv, additionalData, tagLength: 128 },
     key,
-    new Uint8Array(encrypted.ciphertext)
+    ciphertext
   );
 
   return JSON.parse(decoder.decode(plaintext));
