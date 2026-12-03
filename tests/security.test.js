@@ -135,19 +135,6 @@ test("v3 wrapped data key authenticates metadata and rejects tampering", async (
 });
 
 
-test("Argon2id derives a non-extractable AES-256 key using the pinned profile", async () => {
-  const argonSalt = createSalt();
-  const argonKey = await deriveVaultKey(
-    masterPassword,
-    argonSalt,
-    ARGON2ID_PARAMETERS,
-    ARGON2ID_BACKEND_ID
-  );
-  assert.equal(argonKey.algorithm.name, "AES-GCM");
-  assert.equal(argonKey.algorithm.length, 256);
-  assert.equal(argonKey.extractable, false);
-});
-
 test("v4 Argon2id envelope binds all KDF parameters and wraps the data key", async () => {
   const argonSalt = createSalt();
   const metadataV4 = {
@@ -166,6 +153,9 @@ test("v4 Argon2id envelope binds all KDF parameters and wraps the data key", asy
     ARGON2ID_PARAMETERS,
     ARGON2ID_BACKEND_ID
   );
+  assert.equal(wrappingKey.algorithm.name, "AES-GCM");
+  assert.equal(wrappingKey.algorithm.length, 256);
+  assert.equal(wrappingKey.extractable, false);
   const rawDataKey = createDataEncryptionKey();
   const dataKey = await importDataEncryptionKey(rawDataKey);
   const wrappedKey = await wrapDataEncryptionKey(wrappingKey, rawDataKey, metadataV4);
