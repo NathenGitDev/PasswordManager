@@ -1,6 +1,12 @@
 import { createVault, unlockVault, saveVault, vaultExists } from "../vault/vault-service.js";
 import { generatePassword } from "../vault/password-generator.js";
+
 let session = null;
+let idleTimer = null;
+let activityListeners = null;
+const IDLE_LOCK_MS = 5 * 60 * 1000;
+const HIDDEN_LOCK_MS = 60 * 1000;
+
 function el(tag, attrs = {}, text = "") {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(attrs)) {
@@ -10,103 +16,223 @@ function el(tag, attrs = {}, text = "") {
   if (text) node.textContent = text;
   return node;
 }
+
 function message(target, text, error = false) {
   target.textContent = text;
   target.className = error ? "message error" : "message";
 }
+
+function clearSession() {
+  if (idleTimer !== null) window.clearTimeout(idleTimer);
+  idleTimer = null;
+
+  if (activityListeners) {
+    document.removeEventListener("pointerdown", activityListeners.activity);
+    document.removeEventListener("keydown", activityListeners.activity);
+    document.removeEventListener("input", activityListeners.activity);
+    document.removeEventListener("touchstart", activityListeners.activity);
+    document.removeEventListener("visibilitychange", activityListeners.visibility);
+    window.removeEventListener("pagehide", activityListeners.pagehide);
+    window.removeEventListener("pageshow", activityListeners.pageshow);
+    activityListeners = null;
+  }
+
+  // Drop references to plaintext records and the non-extractable key as soon as
+  // the session ends. JavaScript cannot guarantee physical memory zeroization.
+  if (session?.vault?.entries) session.vault.entries.length = 0;
+  if (session) session.key = null;
+  session = null;
+}
+
+function lockVault(root, repaint = true) {
+  clearSession();
+  if (repaint) renderApp(root);
+}
+
+function startAutoLock(root) {
+  const schedule = (delay = IDLE_LOCK_MS) => {
+    if (idleTimer !== null) window.clearTimeout(idleTimer);
+    idleTimer = window.setTimeout(() => lockVault(root), delay);
+  };
+
+  const activity = () => schedule();
+  const visibility = () => {
+    if (document.visibilityState === "hidden") schedule(HIDDEN_LOCK_MS);
+    else schedule();
+  };
+  const pagehide = () => lockVault(root, false);
+  const pageshow = event => {
+    if (event.persisted) renderApp(root);
+  };
+
+  activityListeners = { activity, visibility, pagehide, pageshow };
+  document.addEventListener("pointerdown", activity, { passive: true });
+  document.addEventListener("keydown", activity);
+  document.addEventListener("input", activity);
+  document.addEventListener("touchstart", activity, { passive: true });
+  document.addEventListener("visibilitychange", visibility);
+  window.addEventListener("pagehide", pagehide);
+  window.addEventListener("pageshow", pageshow);
+  schedule();
+}
+
 function renderGate(root, exists) {
   root.replaceChildren();
   const panel = el("section", { className: "panel gate" });
-  panel.append(el("div", { className: "brand-mark" }, "N"),
+  panel.append(
+    el("div", { className: "brand-mark" }, "N"),
     el("p", { className: "eyebrow" }, "PRIVATE BY DESIGN"),
     el("h1", {}, exists ? "Unlock your vault" : "Create your vault"),
     el("p", { className: "muted" }, exists
       ? "Enter your master password to decrypt your local vault."
-      : "Your vault is encrypted locally. Your master password is never saved."));
+      : "Your vault is encrypted locally. Your master password is never saved.")
+  );
+
   const form = el("form", { className: "stack" });
   const input = el("input", {
-    id: "master-password", type: "password", autocomplete: exists ? "current-password" : "new-password",
-    minlength: "12", required: "", placeholder: "At least 12 characters"
+    id: "master-password",
+    type: "password",
+    autocomplete: exists ? "current-password" : "new-password",
+    minlength: "12",
+    required: "",
+    placeholder: "At least 12 characters"
   });
   form.append(el("label", { for: "master-password" }, "Master password"), input);
-  const submit = el("button", { className: "button primary", type: "submit" }, exists ? "Unlock vault" : "Create encrypted vault");
+
+  const submit = el("button", { className: "button primary", type: "submit" },
+    exists ? "Unlock vault" : "Create encrypted vault");
   const status = el("p", { className: "message", role: "status" });
   form.append(submit, status);
+
   form.addEventListener("submit", async event => {
     event.preventDefault();
+    if (submit.disabled) return;
     submit.disabled = true;
+    const masterPassword = input.value;
+    input.value = "";
     message(status, exists ? "Decrypting vault…" : "Creating encrypted vault…");
+
     try {
-      session = exists ? await unlockVault(input.value) : await createVault(input.value);
-      input.value = "";
+      session = exists
+        ? await unlockVault(masterPassword)
+        : await createVault(masterPassword);
       renderVault(root);
     } catch (err) {
-      message(status, err.message || "Something went wrong.", true);
-    } finally { submit.disabled = false; }
+      message(status, err.message || "Could not unlock the vault.", true);
+      input.focus();
+    } finally {
+      submit.disabled = false;
+    }
   });
+
   panel.append(form);
   root.append(panel);
   input.focus();
 }
+
 function renderVault(root) {
   root.replaceChildren();
   const shell = el("section", { className: "vault-shell" });
   const header = el("header", { className: "topbar" });
   const brand = el("div", { className: "identity" });
-  brand.append(el("div", { className: "brand-mark small" }, "N"), el("strong", {}, "NorthVault"));
-  const lock = el("button", { className: "button quiet", type: "button" }, "Lock");
-  lock.addEventListener("click", () => { session = null; renderApp(root); });
+  brand.append(el("div", { className: "brand-mark small" }, "N"),
+    el("strong", {}, "NorthVault"));
+
+  const lock = el("button", { className: "button quiet", type: "button" }, "Lock now");
+  lock.addEventListener("click", () => lockVault(root));
   header.append(brand, lock);
+
   const intro = el("div", { className: "vault-intro" });
-  intro.append(el("p", { className: "eyebrow" }, "YOUR PRIVATE SPACE"),
+  intro.append(
+    el("p", { className: "eyebrow" }, "YOUR PRIVATE SPACE"),
     el("h1", {}, "Password vault"),
-    el("p", { className: "muted" }, "Credentials are encrypted before being saved on this device."));
+    el("p", { className: "muted" }, "Local encrypted storage · Auto-lock enabled")
+  );
+
   const toolbar = el("div", { className: "toolbar" });
-  const search = el("input", { type: "search", placeholder: "Search saved logins", "aria-label": "Search saved logins" });
+  const search = el("input", {
+    type: "search",
+    placeholder: "Search saved logins",
+    "aria-label": "Search saved logins"
+  });
   const add = el("button", { className: "button primary", type: "button" }, "Add login");
   toolbar.append(search, add);
+
   const status = el("p", { className: "message", role: "status" });
   const empty = el("div", { className: "empty-state" });
-  empty.append(el("div", { className: "empty-icon" }, "✦"),
+  empty.append(
+    el("div", { className: "empty-icon" }, "✦"),
     el("h2", {}, "Your vault is ready"),
-    el("p", { className: "muted" }, "Add your first login to get started."));
+    el("p", { className: "muted" }, "Add your first login to get started.")
+  );
   const list = el("div", { className: "entry-list" });
+
   const form = el("form", { className: "entry-form panel", hidden: "" });
   const site = el("input", { name: "site", required: "", placeholder: "Website or app" });
-  const username = el("input", { name: "username", required: "", placeholder: "Username or email", autocomplete: "username" });
-  const password = el("input", { name: "password", required: "", placeholder: "Password", autocomplete: "new-password" });
+  const username = el("input", {
+    name: "username", required: "", placeholder: "Username or email", autocomplete: "username"
+  });
+  const password = el("input", {
+    name: "password", required: "", placeholder: "Password", autocomplete: "new-password"
+  });
   const generate = el("button", { className: "button quiet", type: "button" }, "Generate password");
   generate.addEventListener("click", () => { password.value = generatePassword(); });
   const save = el("button", { className: "button primary", type: "submit" }, "Save encrypted login");
   const cancel = el("button", { className: "button quiet", type: "button" }, "Cancel");
   cancel.addEventListener("click", () => { form.reset(); form.hidden = true; });
-  form.append(el("h2", {}, "New login"), el("label", {}, "Website or app"), site,
-    el("label", {}, "Username or email"), username, el("label", {}, "Password"), password,
-    generate, save, cancel);
+
+  form.append(
+    el("h2", {}, "New login"),
+    el("label", {}, "Website or app"), site,
+    el("label", {}, "Username or email"), username,
+    el("label", {}, "Password"), password,
+    generate, save, cancel
+  );
+
   form.addEventListener("submit", async event => {
     event.preventDefault();
-    const entry = { id: crypto.randomUUID(), site: site.value.trim(),
-      username: username.value.trim(), password: password.value, createdAt: new Date().toISOString() };
+    if (!session || save.disabled) return;
+    save.disabled = true;
+    const entry = {
+      id: crypto.randomUUID(),
+      site: site.value.trim(),
+      username: username.value.trim(),
+      password: password.value,
+      createdAt: new Date().toISOString()
+    };
     session.vault.entries.push(entry);
+
     try {
       await saveVault(session.key, session.vault);
-      form.reset(); form.hidden = true; drawEntries();
+      form.reset();
+      form.hidden = true;
+      drawEntries();
       message(status, "Login saved in the encrypted vault.");
     } catch (err) {
       session.vault.entries = session.vault.entries.filter(item => item.id !== entry.id);
       message(status, err.message || "Could not save the login.", true);
+    } finally {
+      save.disabled = false;
     }
   });
+
   function drawEntries() {
     list.replaceChildren();
     const query = search.value.trim().toLowerCase();
     const entries = session.vault.entries.filter(item =>
-      item.site.toLowerCase().includes(query) || item.username.toLowerCase().includes(query));
+      item.site.toLowerCase().includes(query) ||
+      item.username.toLowerCase().includes(query)
+    );
     empty.hidden = entries.length > 0;
+
     for (const entry of entries) {
       const card = el("article", { className: "entry-card" });
       const details = el("div", { className: "entry-details" });
-      details.append(el("strong", {}, entry.site), el("span", { className: "muted" }, entry.username));
+      details.append(
+        el("strong", {}, entry.site),
+        el("span", { className: "muted" }, entry.username)
+      );
+
       const actions = el("div", { className: "entry-actions" });
       const copy = el("button", { className: "button quiet", type: "button" }, "Copy password");
       copy.addEventListener("click", async () => {
@@ -114,30 +240,45 @@ function renderVault(root) {
           await navigator.clipboard.writeText(entry.password);
           copy.textContent = "Copied";
           window.setTimeout(() => { copy.textContent = "Copy password"; }, 1500);
-        } catch { message(status, "Clipboard access was denied by the browser.", true); }
+        } catch {
+          message(status, "Clipboard access was denied by the browser.", true);
+        }
       });
+
       const remove = el("button", { className: "button danger", type: "button" }, "Delete");
       remove.addEventListener("click", async () => {
         if (!window.confirm("Delete the saved login for " + entry.site + "?")) return;
         const previous = session.vault.entries;
         session.vault.entries = previous.filter(item => item.id !== entry.id);
-        try { await saveVault(session.key, session.vault); drawEntries(); }
-        catch (err) { session.vault.entries = previous; message(status, err.message, true); }
+        try {
+          await saveVault(session.key, session.vault);
+          drawEntries();
+        } catch (err) {
+          session.vault.entries = previous;
+          message(status, err.message || "Could not delete the login.", true);
+        }
       });
-      actions.append(copy, remove); card.append(details, actions); list.append(card);
+
+      actions.append(copy, remove);
+      card.append(details, actions);
+      list.append(card);
     }
   }
+
   add.addEventListener("click", () => { form.hidden = false; site.focus(); });
   search.addEventListener("input", drawEntries);
   shell.append(header, intro, toolbar, form, status, empty, list);
   root.append(shell);
+  startAutoLock(root);
   drawEntries();
 }
+
 export async function renderApp(root) {
   try {
     if (session) return renderVault(root);
     renderGate(root, await vaultExists());
   } catch {
-    root.replaceChildren(el("p", { className: "message error" }, "Could not initialize encrypted local storage."));
+    root.replaceChildren(el("p", { className: "message error" },
+      "Could not initialize encrypted local storage."));
   }
 }
