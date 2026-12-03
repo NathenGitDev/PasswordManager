@@ -1,9 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { webcrypto } from "node:crypto";
-
-globalThis.crypto = webcrypto;
-
 import { createSalt, deriveVaultKey, PBKDF2_ITERATIONS, validateKdfParameters } from "../src/crypto/key-derivation.js";
 import { decryptVault, encryptVault } from "../src/crypto/aes-gcm.js";
 import { generatePassword } from "../src/vault/password-generator.js";
