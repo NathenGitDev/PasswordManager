@@ -1,45 +1,63 @@
-# PasswordManager
+# NorthVault / PasswordManager
 
-A local-first password manager prototype built with browser-native web standards.
+A local-first password vault built with browser-native HTML, CSS, JavaScript modules, Web Crypto, and IndexedDB. The application makes no application network requests and has no runtime package dependencies.
 
-## Status
+## Release status
 
-**Development prototype — do not store real credentials yet.** It has not received an independent security audit or full browser test coverage.
+**Hardened development build — not yet approved for storing real credentials.**
 
-## Platform APIs
+The code has received a security-hardening pass and automated regression tests, but it has not received an independent security audit, full browser compatibility testing, or an operational deployment review. Password-manager software is high impact: passing the current tests is not evidence that it is safe for production. Do not use this build as the sole copy of important passwords.
 
-- HTML and CSS for the interface.
-- JavaScript ES modules for application logic.
-- Web Crypto API for PBKDF2-HMAC-SHA-256 and AES-256-GCM.
-- IndexedDB for local persistence.
-- No analytics, advertising, remote fonts, or application network calls in the current prototype.
+## Architecture
 
-## Security controls currently implemented
+- Web Crypto API: PBKDF2-HMAC-SHA-256 key derivation and AES-256-GCM authenticated encryption.
+- IndexedDB: stores one encrypted vault record; plaintext credentials are not persisted.
+- ES modules: application code is separated by crypto, storage, vault, and UI responsibilities.
+- No analytics, advertising, remote fonts, external scripts, sync, or application network calls.
+- No third-party runtime dependencies.
 
-- A random 128-bit per-vault salt.
-- PBKDF2-HMAC-SHA-256 with 600,000 iterations and a 256-bit AES-GCM key.
-- A fresh 96-bit AES-GCM nonce for each vault encryption.
-- A 128-bit authentication tag.
-- Vault format v2 authenticates the KDF algorithm, hash, iteration count, format version, and salt as additional authenticated data.
-- Bounded KDF parameters reject corrupted metadata that could otherwise request excessive derivation work.
+## Security controls
+
+- Random 128-bit per-vault salt.
+- PBKDF2-HMAC-SHA-256 with 600,000 iterations and a non-extractable 256-bit AES-GCM key.
+- Fresh random 96-bit nonce and 128-bit authentication tag for every encryption.
+- Vault format v2 authenticates the format version and KDF metadata as AES-GCM additional authenticated data.
+- Strict bounds on KDF parameters, password input, ciphertext size, and decrypted entry fields.
 - Legacy v1 vaults are migrated only after successful decryption.
-- Vault creation uses an IndexedDB uniqueness constraint to prevent simultaneous first-run creation from silently overwriting another vault.
-- Five-minute inactivity lock and a shorter lock delay while the page is hidden.
-- No plaintext credential records or master password are written to IndexedDB.
-- A restrictive document Content Security Policy and no-referrer policy.
+- IndexedDB first-run creation is uniqueness-constrained.
+- Vault writes use transactional revision checks to detect competing tabs instead of silently overwriting newer data.
+- Five-minute inactivity lock, shorter hidden-tab lock, manual lock, and page lifecycle handling.
+- Credential form fields and in-memory entry references are cleared when locking. JavaScript cannot guarantee physical zeroization of strings or garbage-collected memory.
+- Restrictive document CSP and production hosting headers are provided in `_headers`.
 
-## Development
+## Run locally
 
-Serve the repository from localhost or HTTPS. Web Crypto requires a secure context. Run automated checks with:
+Use a current browser and serve the project from localhost or HTTPS. Web Crypto is unavailable on ordinary insecure origins.
 
 ```sh
 npm test
 ```
 
-## Important limitations
+The test suite uses Node's built-in test runner and Web Crypto implementation. GitHub Actions runs it on pushes and pull requests.
 
-- PBKDF2 is used because it is available in Web Crypto; the API does not expose Argon2id.
-- JavaScript cannot guarantee zeroization of immutable strings or garbage-collected objects.
-- The current app is local-only; it has no sync, breach lookup, or server component.
-- A meta CSP is a fallback for static hosting. Production deployment should also send security headers from the web server, including CSP, HSTS, frame protections, and a restrictive Permissions-Policy.
-- Security-sensitive software requires independent review, threat modeling, and testing across supported browsers before real-world use.
+## Deployment headers
+
+The root `_headers` file uses the static-hosting header format supported by Cloudflare Pages and Netlify. Verify that your chosen host actually applies these headers; GitHub Pages does not process this file as a response-header configuration.
+
+The production header policy includes CSP with `frame-ancestors 'none'`, HSTS, nosniff, no-referrer, cross-origin isolation/resource restrictions, and a restrictive Permissions Policy. Keep the application on HTTPS. If you deploy behind a different host or reverse proxy, configure equivalent response headers there and verify them in the browser's network panel.
+
+The HTML meta CSP is only a fallback. In particular, `frame-ancestors` and HSTS must be delivered as HTTP response headers.
+
+## Known limitations and release blockers
+
+- **Independent security audit is required.** Review the cryptographic design, session lifecycle, storage model, UI, dependency and deployment chain.
+- **Browser testing is incomplete.** Test current stable Chrome, Edge, Firefox, and Safari, including IndexedDB failures, private browsing restrictions, quota exhaustion, multiple tabs, page suspension, and crash/restart behavior.
+- **No secure backup/export/import yet.** Browser storage can be cleared or evicted. Do not rely on this app as the only copy of credentials.
+- **No recovery mechanism.** Losing the master password means losing access to the vault.
+- **No sync or breach monitoring.** The application is intentionally offline/local-only.
+- **Clipboard contents are not automatically cleared.** Clearing it could overwrite newer content copied by the user; treat copied passwords as exposed to other applications that can read the clipboard.
+- **PBKDF2 is used because Web Crypto does not expose Argon2id.** A future Argon2id implementation would need a carefully reviewed implementation and dependency decision.
+- **Local device compromise is out of scope.** Malware, a compromised browser profile, malicious extensions, browser developer tools, or another process running as the same user may access secrets while the vault is unlocked.
+- **No guarantee of secure deletion.** IndexedDB/browser storage and JavaScript memory do not provide a reliable secure-erasure primitive.
+
+A production release should be blocked until the audit, browser test matrix, backup/recovery design, threat model, and deployment checks are complete and documented.
