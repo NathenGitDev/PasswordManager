@@ -11,7 +11,7 @@ const MAX_MASTER_PASSWORD_CODEPOINTS = 1_024;
 
 const providers = new Map();
 
-function registerProvider(provider) {
+export function registerKdfBackend(provider) {
   if (!provider || typeof provider.id !== "string" ||
       typeof provider.validate !== "function" ||
       typeof provider.deriveKey !== "function") {
@@ -21,7 +21,7 @@ function registerProvider(provider) {
   providers.set(provider.id, Object.freeze(provider));
 }
 
-registerProvider({
+registerKdfBackend({
   id: PBKDF2_BACKEND_ID,
   validate(salt, iterations) {
     if (!(salt instanceof Uint8Array) || salt.byteLength !== SALT_BYTES) {
