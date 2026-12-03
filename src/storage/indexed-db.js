@@ -6,6 +6,7 @@ const PRIMARY_KEY = "primary";
 function openDatabase() {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
+    let blocked = false;
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains(STORE_NAME)) {
         request.result.createObjectStore(STORE_NAME, { keyPath: "id" });
@@ -13,11 +14,18 @@ function openDatabase() {
     };
     request.onsuccess = () => {
       const database = request.result;
+      if (blocked) {
+        database.close();
+        return;
+      }
       database.onversionchange = () => database.close();
       resolve(database);
     };
     request.onerror = () => reject(request.error ?? new Error("Could not open local storage."));
-    request.onblocked = () => reject(new Error("Database upgrade is blocked by another open tab."));
+    request.onblocked = () => {
+      blocked = true;
+      reject(new Error("Database upgrade is blocked by another open tab."));
+    };
   });
 }
 
