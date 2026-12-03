@@ -6,6 +6,8 @@ let idleTimer = null;
 let activityListeners = null;
 let appRoot = null;
 let pageShowInstalled = false;
+let gateAttempt = 0;
+let renderGeneration = 0;
 const IDLE_LOCK_MS = 5 * 60 * 1000;
 const HIDDEN_LOCK_MS = 60 * 1000;
 
@@ -22,6 +24,20 @@ function el(tag, attrs = {}, text = "") {
 function message(target, text, error = false) {
   target.textContent = text;
   target.className = error ? "message error" : "message";
+}
+
+function scrubDom(root) {
+  if (!root) return;
+  for (const field of root.querySelectorAll("input, textarea")) field.value = "";
+}
+
+function persistSession(activeSession) {
+  const operation = activeSession.writeQueue.then(() => {
+    if (session !== activeSession) throw new Error("The vault was locked before the save completed.");
+    return saveVault(activeSession.key, activeSession.vault);
+  });
+  activeSession.writeQueue = operation.catch(() => {});
+  return operation;
 }
 
 function clearSession() {
@@ -53,6 +69,8 @@ function clearSession() {
 }
 
 function lockVault(root, repaint = true) {
+  gateAttempt += 1;
+  scrubDom(root);
   clearSession();
   // Remove credential-bearing UI immediately; do not leave detached controls
   // usable while the lock screen is being initialized.
@@ -115,20 +133,30 @@ function renderGate(root, exists) {
     event.preventDefault();
     if (submit.disabled) return;
     submit.disabled = true;
+    const attempt = ++gateAttempt;
     const masterPassword = input.value;
     input.value = "";
     message(status, exists ? "Decrypting vault…" : "Creating encrypted vault…");
 
     try {
-      session = exists
+      const openedSession = exists
         ? await unlockVault(masterPassword)
         : await createVault(masterPassword);
+      if (attempt !== gateAttempt || appRoot !== root) {
+        for (const entry of openedSession.vault.entries) entry.password = "";
+        openedSession.vault.entries.length = 0;
+        openedSession.key = null;
+        return;
+      }
+      openedSession.writeQueue = Promise.resolve();
+      session = openedSession;
       renderVault(root);
     } catch (err) {
+      if (attempt !== gateAttempt || appRoot !== root) return;
       message(status, err.message || "Could not unlock the vault.", true);
       input.focus();
     } finally {
-      submit.disabled = false;
+      if (attempt === gateAttempt) submit.disabled = false;
     }
   });
 
@@ -175,12 +203,12 @@ function renderVault(root) {
   const list = el("div", { className: "entry-list" });
 
   const form = el("form", { className: "entry-form panel", hidden: "" });
-  const site = el("input", { name: "site", required: "", placeholder: "Website or app" });
+  const site = el("input", { name: "site", required: "", maxlength: "2048", placeholder: "Website or app" });
   const username = el("input", {
-    name: "username", required: "", placeholder: "Username or email", autocomplete: "username"
+    name: "username", required: "", maxlength: "1024", placeholder: "Username or email", autocomplete: "username"
   });
   const password = el("input", {
-    name: "password", required: "", placeholder: "Password", autocomplete: "new-password"
+    name: "password", required: "", maxlength: "4096", placeholder: "Password", autocomplete: "new-password"
   });
   const generate = el("button", { className: "button quiet", type: "button" }, "Generate password");
   generate.addEventListener("click", () => { password.value = generatePassword(); });
@@ -199,6 +227,7 @@ function renderVault(root) {
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (!session || save.disabled) return;
+    const activeSession = session;
     save.disabled = true;
     const entry = {
       id: crypto.randomUUID(),
