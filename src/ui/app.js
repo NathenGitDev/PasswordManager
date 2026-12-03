@@ -4,6 +4,8 @@ import { generatePassword } from "../vault/password-generator.js";
 let session = null;
 let idleTimer = null;
 let activityListeners = null;
+let appRoot = null;
+let pageShowInstalled = false;
 const IDLE_LOCK_MS = 5 * 60 * 1000;
 const HIDDEN_LOCK_MS = 60 * 1000;
 
@@ -33,19 +35,28 @@ function clearSession() {
     document.removeEventListener("touchstart", activityListeners.activity);
     document.removeEventListener("visibilitychange", activityListeners.visibility);
     window.removeEventListener("pagehide", activityListeners.pagehide);
-    window.removeEventListener("pageshow", activityListeners.pageshow);
     activityListeners = null;
   }
 
-  // Drop references to plaintext records and the non-extractable key as soon as
-  // the session ends. JavaScript cannot guarantee physical memory zeroization.
-  if (session?.vault?.entries) session.vault.entries.length = 0;
+  // Blank entry fields held by detached UI event handlers before dropping
+  // the vault references. JavaScript still cannot guarantee physical zeroization.
+  if (session?.vault?.entries) {
+    for (const entry of session.vault.entries) {
+      entry.password = "";
+      entry.username = "";
+      entry.site = "";
+    }
+    session.vault.entries.length = 0;
+  }
   if (session) session.key = null;
   session = null;
 }
 
 function lockVault(root, repaint = true) {
   clearSession();
+  // Remove credential-bearing UI immediately; do not leave detached controls
+  // usable while the lock screen is being initialized.
+  root.replaceChildren();
   if (repaint) renderApp(root);
 }
 
@@ -61,18 +72,14 @@ function startAutoLock(root) {
     else schedule();
   };
   const pagehide = () => lockVault(root, false);
-  const pageshow = event => {
-    if (event.persisted) renderApp(root);
-  };
 
-  activityListeners = { activity, visibility, pagehide, pageshow };
+  activityListeners = { activity, visibility, pagehide };
   document.addEventListener("pointerdown", activity, { passive: true });
   document.addEventListener("keydown", activity);
   document.addEventListener("input", activity);
   document.addEventListener("touchstart", activity, { passive: true });
   document.addEventListener("visibilitychange", visibility);
   window.addEventListener("pagehide", pagehide);
-  window.addEventListener("pageshow", pageshow);
   schedule();
 }
 
@@ -236,6 +243,7 @@ function renderVault(root) {
       const actions = el("div", { className: "entry-actions" });
       const copy = el("button", { className: "button quiet", type: "button" }, "Copy password");
       copy.addEventListener("click", async () => {
+        if (!session || !entry.password) return;
         try {
           await navigator.clipboard.writeText(entry.password);
           copy.textContent = "Copied";
@@ -247,11 +255,12 @@ function renderVault(root) {
 
       const remove = el("button", { className: "button danger", type: "button" }, "Delete");
       remove.addEventListener("click", async () => {
-        if (!window.confirm("Delete the saved login for " + entry.site + "?")) return;
+        if (!session || !window.confirm("Delete the saved login for " + entry.site + "?")) return;
         const previous = session.vault.entries;
         session.vault.entries = previous.filter(item => item.id !== entry.id);
         try {
           await saveVault(session.key, session.vault);
+          entry.password = "";
           drawEntries();
         } catch (err) {
           session.vault.entries = previous;
@@ -274,6 +283,14 @@ function renderVault(root) {
 }
 
 export async function renderApp(root) {
+  appRoot = root;
+  if (!pageShowInstalled) {
+    window.addEventListener("pageshow", event => {
+      if (event.persisted && appRoot) renderApp(appRoot);
+    });
+    pageShowInstalled = true;
+  }
+
   try {
     if (session) return renderVault(root);
     renderGate(root, await vaultExists());
