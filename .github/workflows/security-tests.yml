@@ -9,14 +9,17 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: security-tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Check out main branch
+      - name: Check out the tested commit
         uses: actions/checkout@v4
-        with:
-          ref: main
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
