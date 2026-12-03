@@ -68,7 +68,10 @@ function lockVault(root, repaint = true) {
 function persistSession(activeSession) {
   const operation = activeSession.writeQueue.then(() => {
     if (session !== activeSession) throw new Error("The vault was locked before the save completed.");
-    return saveVault(activeSession.key, activeSession.vault);
+    return saveVault(activeSession.key, activeSession.vault, activeSession.revision).then(revision => {
+      if (session === activeSession) activeSession.revision = revision;
+      return revision;
+    });
   });
   activeSession.writeQueue = operation.catch(() => {});
   return operation;
