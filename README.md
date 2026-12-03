@@ -49,13 +49,16 @@ Legacy v1-v3 vaults continue to use their original PBKDF2 parameters for unlock.
 
 ## Run locally
 
-Use a current browser and serve the project from localhost or HTTPS. Web Crypto is unavailable on ordinary insecure origins.
+Install the exact dependency versions and build the local Argon2id browser bundle before serving. Use a current browser and serve the project from localhost or HTTPS. Web Crypto is unavailable on ordinary insecure origins.
 
 ```sh
+npm ci
+npm run build
+# Serve the repository root over localhost or HTTPS
 npm test
 ```
 
-The test suite uses Node's built-in test runner, Web Crypto, and the pinned Argon2id dependency. GitHub Actions installs from the lockfile and runs it on pushes and pull requests.
+The build copies only the pinned package's standalone Argon2id UMD bundle into `dist/vendor`; the browser loads that local file, with no CDN or network dependency. The test suite uses Node's built-in test runner, Web Crypto, and the pinned Argon2id dependency. GitHub Actions installs from the lockfile, builds, and runs tests on pushes and pull requests.
 
 ## Deployment headers
 
