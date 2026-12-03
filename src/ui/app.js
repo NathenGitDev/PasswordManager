@@ -234,7 +234,8 @@ function renderVault(root) {
 
   form.addEventListener("submit", async event => {
     event.preventDefault();
-    if (session !== activeSession || save.disabled) return;
+    if (session !== activeSession || save.disabled || activeSession.pendingWrite) return;
+    activeSession.pendingWrite = true;
     save.disabled = true;
     const entry = {
       id: crypto.randomUUID(),
@@ -257,6 +258,7 @@ function renderVault(root) {
       activeSession.vault.entries = activeSession.vault.entries.filter(item => item.id !== entry.id);
       message(status, err.message || "Could not save the login.", true);
     } finally {
+      activeSession.pendingWrite = false;
       if (session === activeSession) save.disabled = false;
     }
   });
@@ -304,7 +306,8 @@ function renderVault(root) {
 
       const remove = el("button", { className: "button danger", type: "button" }, "Delete");
       remove.addEventListener("click", async () => {
-        if (session !== activeSession || !window.confirm("Delete the saved login for " + entry.site + "?")) return;
+        if (session !== activeSession || activeSession.pendingWrite || !window.confirm("Delete the saved login for " + entry.site + "?")) return;
+        activeSession.pendingWrite = true;
         const previous = activeSession.vault.entries;
         activeSession.vault.entries = previous.filter(item => item.id !== entry.id);
         remove.disabled = true;
@@ -318,6 +321,9 @@ function renderVault(root) {
           activeSession.vault.entries = previous;
           message(status, err.message || "Could not delete the login.", true);
           remove.disabled = false;
+        } finally {
+          activeSession.pendingWrite = false;
+          if (session !== activeSession) entry.password = "";
         }
       });
 
@@ -328,7 +334,7 @@ function renderVault(root) {
   }
 
   add.addEventListener("click", () => {
-    if (session !== activeSession) return;
+    if (session !== activeSession || activeSession.pendingWrite) return;
     form.hidden = false;
     site.focus();
   });
