@@ -90,7 +90,12 @@ export async function unwrapDataEncryptionKey(wrappingKey, wrapped, metadata) {
   );
   try {
     if (raw.byteLength !== 32) throw new Error("Unwrapped vault key has an invalid length.");
-    return await importDataEncryptionKey(new Uint8Array(raw));
+    const rawKeyBytes = new Uint8Array(raw);
+    try {
+      return await importDataEncryptionKey(rawKeyBytes);
+    } finally {
+      rawKeyBytes.fill(0);
+    }
   } finally {
     new Uint8Array(raw).fill(0);
   }
