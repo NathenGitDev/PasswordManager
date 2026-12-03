@@ -1,4 +1,5 @@
 import { createSalt, deriveVaultKey, PBKDF2_ITERATIONS } from "../crypto/key-derivation.js";
+import { createDataEncryptionKey, wrapDataEncryptionKey, unwrapDataEncryptionKey } from "../crypto/key-management.js";
 import { decryptVault, encryptVault } from "../crypto/aes-gcm.js";
 import { createVaultRecord, readVaultRecord, writeVaultRecord } from "../storage/indexed-db.js";
 
@@ -10,7 +11,7 @@ const MAX_PASSWORD_LENGTH = 4_096;
 
 function currentMetadata(salt) {
   return {
-    formatVersion: 2,
+    formatVersion: 3,
     kdf: "PBKDF2",
     hash: "SHA-256",
     iterations: PBKDF2_ITERATIONS,
@@ -19,7 +20,7 @@ function currentMetadata(salt) {
 }
 
 function validateRecord(record) {
-  if (!record || ![1, 2].includes(record.formatVersion)) throw new Error("Vault format is unsupported.");
+  if (!record || ![1, 2, 3].includes(record.formatVersion)) throw new Error("Vault format is unsupported.");
   if (record.kdf !== "PBKDF2" || record.hash !== "SHA-256") throw new Error("Vault key-derivation algorithm is unsupported.");
   if (!Array.isArray(record.salt) || record.salt.length !== 16 ||
       record.salt.some(value => !Number.isInteger(value) || value < 0 || value > 255)) {
@@ -28,11 +29,11 @@ function validateRecord(record) {
   if (!Number.isSafeInteger(record.iterations) || record.iterations < 600_000 || record.iterations > 1_200_000) {
     throw new Error("Vault key-derivation settings are unsupported.");
   }
-  if (record.formatVersion === 2 && record.encrypted?.version !== 2) {
+  if (record.encrypted?.version !== record.formatVersion) {
     throw new Error("Vault metadata and encrypted payload versions do not match.");
   }
-  if (record.formatVersion === 1 && record.encrypted?.version !== 1) {
-    throw new Error("Legacy vault format is invalid.");
+  if (record.formatVersion === 3 && (!record.wrappedKey || record.wrappedKey.version !== 1)) {
+    throw new Error("Vault data-encryption key is missing or invalid.");
   }
   if (record.revision !== undefined && (!Number.isSafeInteger(record.revision) || record.revision < 0)) {
     throw new Error("Vault revision is invalid.");
@@ -43,7 +44,6 @@ function validateVault(vault) {
   if (!vault || typeof vault !== "object" || !Array.isArray(vault.entries) || vault.entries.length > MAX_ENTRIES) {
     throw new Error("Vault contents are invalid or exceed the supported size.");
   }
-
   const ids = new Set();
   for (const entry of vault.entries) {
     if (!entry || typeof entry !== "object" ||
@@ -59,49 +59,70 @@ function validateVault(vault) {
   }
 }
 
-export async function createVault(masterPassword) {
+async function makeV3Record(masterPassword, vault, revision = 0) {
   const salt = createSalt();
   const metadata = currentMetadata(salt);
-  const key = await deriveVaultKey(masterPassword, salt, metadata.iterations);
-  const encrypted = await encryptVault(key, EMPTY_VAULT, metadata);
-  await createVaultRecord({ ...metadata, encrypted });
-  return { key, vault: { entries: [] } };
+  const wrappingKey = await deriveVaultKey(masterPassword, salt, metadata.iterations);
+  const dataKey = await createDataEncryptionKey();
+  const [encrypted, wrappedKey] = await Promise.all([
+    encryptVault(dataKey, vault, metadata),
+    wrapDataEncryptionKey(wrappingKey, dataKey, metadata)
+  ]);
+  return { ...metadata, encrypted, wrappedKey, revision };
+}
+
+export async function createVault(masterPassword) {
+  const record = await makeV3Record(masterPassword, EMPTY_VAULT);
+  await createVaultRecord(record);
+  const wrappingKey = await deriveVaultKey(masterPassword, new Uint8Array(record.salt), record.iterations);
+  const key = await unwrapDataEncryptionKey(wrappingKey, record.wrappedKey, record);
+  return { key, vault: { entries: [] }, revision: 0 };
 }
 
 export async function unlockVault(masterPassword) {
   const record = await readVaultRecord();
   if (!record) throw new Error("No vault exists yet. Create one first.");
-
   validateRecord(record);
   const salt = new Uint8Array(record.salt);
-  const key = await deriveVaultKey(masterPassword, salt, record.iterations);
-  const vault = await decryptVault(key, record.encrypted, record);
-  validateVault(vault);
+  const wrappingKey = await deriveVaultKey(masterPassword, salt, record.iterations);
 
-  // Re-encrypt legacy data only after successful authentication. Compare-and-swap
-  // prevents a stale tab from overwriting a vault that changed during migration.
-  if (record.formatVersion === 1) {
-    const metadata = currentMetadata(salt);
-    const encrypted = await encryptVault(key, vault, metadata);
-    await writeVaultRecord({ ...metadata, encrypted }, record.revision ?? 0);
+  let key;
+  let vault;
+  if (record.formatVersion === 3) {
+    key = await unwrapDataEncryptionKey(wrappingKey, record.wrappedKey, record);
+    vault = await decryptVault(key, record.encrypted, record);
+  } else {
+    // v1/v2 used the password-derived key directly. Preserve read compatibility,
+    // then migrate only after authenticated decryption and schema validation.
+    vault = await decryptVault(wrappingKey, record.encrypted, record);
+    validateVault(vault);
+    const migrated = await makeV3Record(masterPassword, vault, record.revision ?? 0);
+    await writeVaultRecord(migrated, record.revision ?? 0);
+    const migratedWrappingKey = await deriveVaultKey(masterPassword, new Uint8Array(migrated.salt), migrated.iterations);
+    key = await unwrapDataEncryptionKey(migratedWrappingKey, migrated.wrappedKey, migrated);
+    return { key, vault, revision: (record.revision ?? 0) + 1 };
   }
 
-  return { key, vault };
+  validateVault(vault);
+  return { key, vault, revision: record.revision ?? 0 };
 }
 
-export async function saveVault(key, vault) {
-  // Capture a stable snapshot before the first await: auto-lock may scrub the
-  // live session while IndexedDB is being read.
+export async function saveVault(key, vault, expectedRevision) {
   const snapshot = structuredClone(vault);
   validateVault(snapshot);
-
+  if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+    throw new Error("Vault session revision is invalid. Lock and unlock again.");
+  }
   const record = await readVaultRecord();
   if (!record) throw new Error("Vault metadata is missing.");
   validateRecord(record);
-  if (record.formatVersion !== 2) throw new Error("Vault migration is incomplete; unlock the vault again.");
-  const revision = record.revision ?? 0;
+  if (record.formatVersion !== 3) throw new Error("Vault migration is incomplete; unlock the vault again.");
+  if ((record.revision ?? 0) !== expectedRevision) {
+    throw new Error("The vault changed in another tab. Lock and unlock again before saving.");
+  }
   const encrypted = await encryptVault(key, snapshot, record);
-  await writeVaultRecord({ ...record, encrypted }, revision);
+  await writeVaultRecord({ ...record, encrypted }, expectedRevision);
+  return expectedRevision + 1;
 }
 
 export async function vaultExists() {
