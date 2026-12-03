@@ -5,6 +5,9 @@
   "scripts": {
     "test": "node --test && node scripts/check-syntax.js"
   },
+  "dependencies": {
+    "hash-wasm": "4.13.0"
+  },
   "engines": {
     "node": ">=20"
   }
