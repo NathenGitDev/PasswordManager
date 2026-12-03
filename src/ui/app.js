@@ -222,7 +222,13 @@ function renderVault(root) {
   generate.addEventListener("click", () => { password.value = generatePassword(); });
   const save = el("button", { className: "button primary", type: "submit" }, "Save encrypted login");
   const cancel = el("button", { className: "button quiet", type: "button" }, "Cancel");
-  cancel.addEventListener("click", () => { form.reset(); form.hidden = true; });
+  cancel.addEventListener("click", () => {
+    form.reset();
+    password.type = "password";
+    revealPassword.textContent = "Show password";
+    revealPassword.setAttribute("aria-pressed", "false");
+    form.hidden = true;
+  });
 
   form.append(
     el("h2", {}, "New login"),
@@ -250,6 +256,9 @@ function renderVault(root) {
       await persistSession(activeSession);
       if (session !== activeSession) return;
       form.reset();
+      password.type = "password";
+      revealPassword.textContent = "Show password";
+      revealPassword.setAttribute("aria-pressed", "false");
       form.hidden = true;
       drawEntries();
       message(status, "Login saved in the encrypted vault.");
