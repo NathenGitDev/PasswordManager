@@ -209,7 +209,14 @@ function renderVault(root) {
     id: "entry-username", name: "username", required: "", maxlength: "1024", placeholder: "Username or email", autocomplete: "username"
   });
   const password = el("input", {
-    id: "entry-password", name: "password", required: "", maxlength: "4096", placeholder: "Password", autocomplete: "new-password"
+    id: "entry-password", name: "password", type: "password", required: "", maxlength: "4096", placeholder: "Password", autocomplete: "new-password"
+  });
+  const revealPassword = el("button", { className: "button quiet", type: "button", "aria-pressed": "false" }, "Show password");
+  revealPassword.addEventListener("click", () => {
+    const revealing = password.type === "password";
+    password.type = revealing ? "text" : "password";
+    revealPassword.textContent = revealing ? "Hide password" : "Show password";
+    revealPassword.setAttribute("aria-pressed", String(revealing));
   });
   const generate = el("button", { className: "button quiet", type: "button" }, "Generate password");
   generate.addEventListener("click", () => { password.value = generatePassword(); });
@@ -221,7 +228,7 @@ function renderVault(root) {
     el("h2", {}, "New login"),
     el("label", { for: "entry-site" }, "Website or app"), site,
     el("label", { for: "entry-username" }, "Username or email"), username,
-    el("label", { for: "entry-password" }, "Password"), password,
+    el("label", { for: "entry-password" }, "Password"), password, revealPassword,
     generate, save, cancel
   );
 
